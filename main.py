@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 # ==============================================================================
-#  TEAM FX GLORY — BR Rank Master (Single-File Web, Per-Group Console)
-#  Port 8080 | Railway Ready | No Templates Folder | Access: FX
+#  TEAM FX GLORY — BR Rank Glory Master (Original + Per-Group Console)
+#  Port 8080 | Railway Ready | Access: FX
 # ==============================================================================
 
 import asyncio, base64, hashlib, hmac, json, os, random, re, secrets, socket, ssl
@@ -55,11 +55,11 @@ TEAMS_DIR = os.path.join(CURRENT_DIR, "teams")
 os.makedirs(TEAMS_DIR, exist_ok=True)
 
 TOKEN_CACHE_TTL = 21600
+
 WEB_ACCESS_PASSWORD = os.environ.get("WEB_ACCESS_PASSWORD", "FX")
 WEB_SESSION_TOKEN = "teamfx_session"
 SESSION_TTL = 86400 * 7
 
-# Battle Royale Configuration (Strictly BR Mode)
 BR_MODE_ID = 1
 BR_MAP_ID = 1
 
@@ -81,7 +81,6 @@ TEAM_MEMBER_START_DELAY = 0.15
 TEAM_FINAL_WAIT = 0.1
 TEAM_READY_DELAY = 0.1
 
-# AES & Keystreams
 AES_KEY = bytes([89, 103, 38, 116, 99, 37, 68, 69, 117, 104, 54, 37, 90, 99, 94, 56])
 AES_IV  = bytes([54, 111, 121, 90, 68, 114, 50, 50, 69, 51, 121, 99, 104, 106, 77, 37])
 KEYSTREAM = bytes([
@@ -125,6 +124,7 @@ _team_states: Dict[str, dict] = {}
 _global_match_counter: Dict[str, int] = {}
 _global_match_lock = asyncio.Lock()
 
+
 # ==================== TERMINAL OUTPUT & LOGGING ====================
 class Colors:
     GREEN = "\033[92m"; YELLOW = "\033[93m"; RED = "\033[91m"
@@ -136,10 +136,10 @@ def print_colored(text: str, color: str = Colors.WHITE):
     print(f"{color}{text}{Colors.RESET}", flush=True)
 
 
-def print_success(text: str): print_colored(f"[TEAM FX OK] {text}", Colors.GREEN)
-def print_error(text: str):   print_colored(f"[TEAM FX ERR] {text}", Colors.RED)
-def print_warning(text: str): print_colored(f"[TEAM FX WARN] {text}", Colors.YELLOW)
-def print_info(text: str):    print_colored(f"[TEAM FX INFO] {text}", Colors.CYAN)
+def print_success(text: str): print_colored(f"[FX OK] {text}", Colors.GREEN)
+def print_error(text: str):   print_colored(f"[FX ERR] {text}", Colors.RED)
+def print_warning(text: str): print_colored(f"[FX WARN] {text}", Colors.YELLOW)
+def print_info(text: str):    print_colored(f"[FX INFO] {text}", Colors.CYAN)
 
 
 # ==================== BOT STATE ====================
@@ -152,7 +152,7 @@ class BotState:
         self.game_to_auth_id: Dict[str, str] = {}
         self.writers: Dict[str, list] = {}
         self.logs: List[dict] = []
-        self.group_logs: Dict[str, List[dict]] = {}   # per-group log storage
+        self.group_logs: Dict[str, List[dict]] = {}   # <<< PER-GROUP LOGS
         self.total_matches = 0
         self.matches_started = 0
         self.total_exp_gained = 0
@@ -160,30 +160,31 @@ class BotState:
         self.creating = False
         self.create_meta: Dict[str, Any] = {
             "active": False, "step": 0, "done": 0, "total": 4,
-            "region": "BD", "clan_id": "", "started_at": 0.0, "stage_text": "Idle",
+            "region": "BD", "clan_id": "", "guild_name": "",
+            "started_at": 0.0, "stage_text": "Idle",
         }
         self.start_time = time.time()
         self.paused: set = set()
+        self.stopped: set = set()
+        self.on_match_complete_cb = None
 
     def log(self, msg: str, level: str = "info", group_id: Optional[str] = None):
         try:
             t = datetime.now().strftime("%H:%M:%S")
             entry = {"t": time.time(), "time": t, "message": str(msg), "level": level}
-            # global log
             self.logs.append(entry)
-            if len(self.logs) > 400:
-                self.logs = self.logs[-400:]
-            # per-group log
+            if len(self.logs) > 500:
+                self.logs = self.logs[-500:]
             if group_id:
                 gid = str(group_id)
                 bucket = self.group_logs.setdefault(gid, [])
                 bucket.append(entry)
-                if len(bucket) > 200:
-                    self.group_logs[gid] = bucket[-200:]
+                if len(bucket) > 250:
+                    self.group_logs[gid] = bucket[-250:]
             lvl = (level or "info").lower()
             color = Colors.CYAN if lvl == "info" else (Colors.GREEN if lvl in ("success", "ok") else (Colors.RED if lvl == "error" else Colors.YELLOW))
-            tag = f"[{gid}] " if group_id else ""
-            print_colored(f"[{t}] [TEAM-FX-{lvl.upper()}] {tag}{msg}", color)
+            tag = f"[{group_id}] " if group_id else ""
+            print_colored(f"[{t}] [FX-{lvl.upper()}] {tag}{msg}", color)
         except Exception:
             pass
 
@@ -278,7 +279,9 @@ class BotState:
         if state:
             self.paused.update(targets); self.update_status(key, "PAUSED")
         else:
-            self.paused.difference_update(targets); self.update_status(key, "ONLINE")
+            self.paused.difference_update(targets)
+            self.stopped.difference_update(targets)
+            self.update_status(key, "ONLINE")
         return state
 
     def register_writer(self, uid, w): self.writers.setdefault(str(uid), []).append(w)
@@ -315,9 +318,9 @@ def _save_glory(n: int) -> None:
     except Exception: pass
 
 
-async def add_glory(n: int = 1) -> int:
+async def add_glory(n: int = 1, group_id: Optional[str] = None) -> int:
     cur = _load_glory(); new_val = cur + n; _save_glory(new_val)
-    bot_state.log(f"[GLORY] Updated: {cur} -> {new_val} (+{n})", "success")
+    bot_state.log(f"[GLORY] Updated: {cur} -> {new_val} (+{n})", "success", group_id)
     return new_val
 
 
@@ -357,7 +360,8 @@ def _next_unique_group_id(clan_id: str) -> str:
     return f"{base}_{idx}"
 
 
-def save_team_file(clan_id: str, region: str, accounts: list, group_id: Optional[str] = None,
+def save_team_file(clan_id: str, region: str, accounts: list,
+                   group_id: Optional[str] = None,
                    guild_name: Optional[str] = None) -> str:
     gid = str(group_id).strip() if group_id else _next_unique_group_id(str(clan_id))
     path = os.path.join(TEAMS_DIR, f"group_{gid}.json")
@@ -393,7 +397,8 @@ def load_accounts() -> list:
         with open(ACCOUNTS_FILE, "r", encoding="utf-8") as f:
             d = json.load(f)
             return d if isinstance(d, list) else []
-    except Exception: return []
+    except Exception:
+        return []
 
 
 # ==================== TOKEN CACHE & DEVICES ====================
@@ -654,6 +659,27 @@ def _extract_member_glory(raw_bytes: bytes) -> Dict[str, int]:
                     if muid and muid != "0":
                         res[muid] = int(getattr(m, "weeklyActivity", 0) or getattr(m, "contribution", 0) or getattr(m, "totalActivity", 0) or 0)
                 if res: return res
+        except Exception: pass
+        try:
+            top = _raw_fields_multi(chunk)
+            for fn in (1, 2):
+                for wt, val in top.get(fn, []):
+                    if wt != "bytes": continue
+                    mf = _raw_fields_multi(val)
+                    bi_list = [v for t, v in mf.get(1, []) if t == "bytes"]
+                    if not bi_list: continue
+                    bi = _raw_fields_multi(bi_list[0])
+                    uid_vals = [v for t, v in bi.get(1, []) if t == "varint"]
+                    if not uid_vals: continue
+                    muid = str(uid_vals[0])
+                    if not muid or muid == "0": continue
+                    wk = 0
+                    for gfn in (10, 13, 11):
+                        gvals = [v for t, v in mf.get(gfn, []) if t == "varint"]
+                        if gvals and int(gvals[0]) > 0:
+                            wk = int(gvals[0]); break
+                    res[muid] = wk
+            if res: return res
         except Exception: pass
     return res
 
@@ -1003,14 +1029,13 @@ async def build_match_startup_packets(token: str, udp_key: str, match_code: Any,
 
 async def play_game(server_ip_port: str, thunder: str, sharma: str, udp_key: str, match_code: Any,
                     account_id: Any, player_region: str, client_version: str,
-                    key: bytes, iv: bytes, match_index: int, group_id: str = "default",
-                    on_match_complete=None):
+                    key: bytes, iv: bytes, match_index: int,
+                    group_id: str = "default", on_match_complete=None):
     t0 = time.time(); sock = None; uid_str = str(account_id)
     completed = False; stop_event = asyncio.Event()
     try:
         if ":" not in server_ip_port:
-            bot_state.log(f"[MATCH #{match_index}] Invalid server: {server_ip_port}", "error", group_id)
-            return
+            bot_state.log(f"[MATCH #{match_index}] Invalid server: {server_ip_port}", "error", group_id); return
         ip, port_s = server_ip_port.split(":", 1); port = int(port_s)
         rip = await resolve_host_cloudflare(ip); loop = asyncio.get_event_loop()
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -1020,7 +1045,7 @@ async def play_game(server_ip_port: str, thunder: str, sharma: str, udp_key: str
         udp_key_bytes = bytes.fromhex(udp_key)
         hello_hex = await build_hello_packet(f"{account_id}_2585", udp_key_bytes, match_code)
         await loop.sock_sendto(sock, bytes.fromhex(hello_hex), (rip, port))
-        bot_state.log(f"[MATCH #{match_index}] UDP Handshake -> {server_ip_port}", "info", group_id)
+        bot_state.log(f"[MATCH #{match_index}] UDP Handshake -> {server_ip_port} (DNS: {rip})", "info", group_id)
         await asyncio.sleep(0.3)
         await loop.sock_sendto(sock, bytes.fromhex(thunder), (rip, port))
         await asyncio.sleep(0.2)
@@ -1056,11 +1081,11 @@ async def play_game(server_ip_port: str, thunder: str, sharma: str, udp_key: str
                         cmd = resp[2] | (resp[3] << 8) if len(resp) >= 4 else 0
                         if cmd in [103, 107]:
                             bot_state.log(f"[MATCH #{match_index}] Server Match Finished! (CMD: {cmd})", "success", group_id)
-                            completed = True; await add_glory(1); break
+                            completed = True; await add_glory(1, group_id); break
             except asyncio.TimeoutError:
                 if time.time() - last_activity > MATCH_IDLE_TIMEOUT:
                     bot_state.log(f"[MATCH #{match_index}] Natural Match Complete (Idle Timeout)", "success", group_id)
-                    completed = True; await add_glory(1); break
+                    completed = True; await add_glory(1, group_id); break
             except Exception: await asyncio.sleep(0.5)
         stop_event.set(); ping_task.cancel(); afk_task.cancel()
     except Exception as e:
@@ -1126,6 +1151,15 @@ def _extract_raw_key_iv(resp_bytes: bytes, offset: int = 0) -> Tuple[bytes, byte
                 return bytes(k), bytes(v)
     except Exception: pass
     return AES_KEY, AES_IV
+
+
+async def get_payload(access_token: str, open_id: str, platform: Any, version: str,
+                      lang_code="en", region="BD", uid_hint: Optional[str] = None) -> Tuple[bytes, bytes]:
+    dev = _get_device_for_uid(str(uid_hint or open_id))
+    return build_login_and_data_payloads(
+        access_token, open_id, platform, version, lang_code=lang_code, region=region,
+        client_ip=dev.get("client_ip"), device_id=dev.get("unique_device_id")
+    )
 
 
 async def gl_major_login(payload: bytes, login_url: str, release_version: str) -> Optional[Any]:
@@ -1335,7 +1369,6 @@ async def run_account_worker(account_data: dict, auth_uid: str, region_override:
     clan_id = clan_override or os.environ.get("AUTO_JOIN_CLAN_ID", "")
     if clan_id and account_data.get("token"):
         asyncio.create_task(join_clan(account_data["token"], clan_id))
-        bot_state.log(f"[CLAN] Auto-join request sent → {clan_id}", "info", group_id)
     if group_id not in _team_states:
         _team_states[group_id] = {
             "lock": asyncio.Lock(), "members_lock": asyncio.Lock(), "peers": {},
@@ -1357,7 +1390,7 @@ async def run_account_worker(account_data: dict, auth_uid: str, region_override:
                 is_leader = (team_state["leader_uid"] == uid_str)
                 peers_copy = dict(team_state["peers"])
             if not is_leader: return
-            bot_state.log(f"[TEAM] Squad Leader elected → creating BR squad...", "success", group_id)
+            bot_state.log(f"[TEAM {group_id}] {uid_str} is Squad Leader! Creating BR squad...", "success", group_id)
             await asyncio.sleep(TEAM_READY_DELAY)
             pkt = JXE_create_team(key, iv, region=region)
             if not writer.is_closing(): writer.write(pkt); await writer.drain()
@@ -1367,12 +1400,12 @@ async def run_account_worker(account_data: dict, auth_uid: str, region_override:
                 try:
                     inv = invite_player_in_team(tuid, key, iv, region=region)
                     if not writer.is_closing(): writer.write(inv); await writer.drain()
-                    bot_state.log(f"[TEAM] Invited bot UID {tuid}", "info", group_id)
+                    bot_state.log(f"[TEAM {group_id}] Invited bot UID {tuid}", "info", group_id)
                 except Exception: pass
                 await asyncio.sleep(0.02)
             last_start_at = 0.0
             while not bot_state.is_paused(uid_str):
-                if (time.time() - last_start_at) >= 12.0:
+                if (time.time() - last_start_at) >= 8.0:
                     try:
                         rdy = ready_for_game(int(account_id), key, iv, region=region)
                         if not writer.is_closing(): writer.write(rdy); await writer.drain()
@@ -1380,7 +1413,7 @@ async def run_account_worker(account_data: dict, auth_uid: str, region_override:
                         sm = JXE_start_match(int(account_id), key, iv, region=region)
                         if not writer.is_closing():
                             writer.write(sm); await writer.drain(); last_start_at = time.time()
-                            bot_state.log(f"[TEAM] BR Match Search Started", "info", group_id)
+                            bot_state.log(f"[TEAM {group_id}] BR Match Search Started by Leader {uid_str}", "info", group_id)
                     except Exception: pass
                 await asyncio.sleep(0.5)
         except asyncio.CancelledError: pass
@@ -1405,7 +1438,7 @@ async def run_account_worker(account_data: dict, auth_uid: str, region_override:
         writer.write(bytes.fromhex(tcp_online)); await writer.drain()
         ka = await send_keep_alive(region)
         if ka: writer.write(ka); await writer.drain()
-        bot_state.log(f"[GATEWAY] Connected → {rip}:{server_port}", "success", group_id)
+        bot_state.log(f"[GATEWAY] Connected: {uid_str} (IP: {rip}:{server_port})", "success", group_id)
         bot_state.update_status(uid_str, "ONLINE")
 
         async def _keepalive_loop():
@@ -1453,11 +1486,11 @@ async def run_account_worker(account_data: dict, auth_uid: str, region_override:
                         if not writer.is_closing(): writer.write(acc); await writer.drain()
                         rdy = ready_for_game(int(account_id), key, iv, region=region)
                         if not writer.is_closing(): writer.write(rdy); await writer.drain()
-                        bot_state.log(f"[TEAM] Accepted Squad Invite", "success", group_id)
+                        bot_state.log(f"[TEAM {group_id}] {uid_str} Accepted Squad Invite", "success", group_id)
                 except Exception: pass
                 continue
             if hex_data.startswith("0300") and len(data) >= 150:
-                bot_state.log(f"[MATCH FOUND] Gateway dispatched match!", "success", group_id)
+                bot_state.log(f"[MATCH FOUND] Gateway dispatched match to {uid_str}!", "success", group_id)
                 try:
                     body = data[5:]; dec = decode_protobuf_dict(body)
                     r5 = dec.get("5", {}).get("data", {}) if isinstance(dec.get("5"), dict) else {}
@@ -1490,7 +1523,7 @@ async def run_account_worker(account_data: dict, auth_uid: str, region_override:
             writer.close()
             try: await writer.wait_closed()
             except Exception: pass
-    except Exception as e: bot_state.log(f"Worker session error: {e}", "error", group_id)
+    except Exception as e: bot_state.log(f"Worker session error for {uid_str}: {e}", "error", group_id)
     finally:
         bot_state.update_status(uid_str, "OFFLINE")
         async with team_state["lock"]: team_state["peers"].pop(uid_str, None)
@@ -1506,22 +1539,22 @@ async def account_loop_guest(uid: str, password: str, region_override: Optional[
             ad = await process_account_uid_pass(uid_str, password, region_override)
             if ad == "BANNED":
                 bot_state.update_status(uid_str, "ERROR")
-                bot_state.log(f"[BANNED] Account banned — stopping worker", "error", group_id); break
+                bot_state.log(f"[BANNED] Account {uid_str} banned — stopping worker", "error", group_id); break
             if not ad:
-                bot_state.log(f"Login failed. Retrying in 2s...", "warning", group_id)
+                bot_state.log(f"Login failed for {uid_str}. Retrying in 2s...", "warning", group_id)
                 await asyncio.sleep(2); continue
-            bot_state.log(f"[AUTHENTICATED] {uid_str} ({ad.get('nickname')})", "success", group_id)
+            bot_state.log(f"[AUTHENTICATED] {uid_str} ({ad.get('nickname')}) | Group: {group_id}", "success", group_id)
             await run_account_worker(ad, uid_str, region_override, clan_override, group_id=group_id)
             await asyncio.sleep(0.15)
         except asyncio.CancelledError:
             bot_state.update_status(uid_str, "OFFLINE"); break
         except Exception as e:
-            bot_state.log(f"Loop error: {e}", "error", group_id); await asyncio.sleep(1.5)
+            bot_state.log(f"Loop error for {uid_str}: {e}", "error", group_id); await asyncio.sleep(1.5)
 
 
 # ==================== FOUR-ACCOUNT SQUAD CREATION ====================
 async def create_four_accounts(region: str, clan_id: str, count: int = 4, password_prefix: str = "FX",
-                               guild_name: Optional[str] = None):
+                               owner_username: Optional[str] = None, guild_name: Optional[str] = None):
     bot_state.creating = True; bot_state.create_progress = []
     bot_state.create_meta = {
         "active": True, "step": 1, "done": 0, "total": count, "region": region,
@@ -1531,6 +1564,9 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
     }
     def _prog(s: str):
         bot_state.create_progress.append(s); bot_state.create_meta["stage_text"] = str(s)
+        low = str(s).lower()
+        if any(k in low for k in ("generated", "active guest", "account ", "saving", "token")):
+            bot_state.create_meta["step"] = max(2, bot_state.create_meta.get("step", 2))
         m = re.search(r"(\d+)\s*/\s*(\d+)", str(s))
         if m:
             try:
@@ -1545,14 +1581,14 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
         loop = asyncio.get_running_loop()
         accounts = await loop.run_in_executor(
             None, lambda: AccountGenerator.generate_batch(
-                count=count, region=region, prefix="FX", active_mode=True, callback=_prog
+                count=count, region=region, prefix=password_prefix, active_mode=True, callback=_prog
             )
         )
         if not accounts:
             _prog("[ERR] Account generation failed. Please try again.")
             bot_state.create_meta["active"] = False; return []
         bot_state.create_meta["done"] = len(accounts); bot_state.create_meta["step"] = 3
-        bot_state.create_meta["stage_text"] = f"Saving squad for {guild_name or clan_id}..."
+        bot_state.create_meta["stage_text"] = f"Preparing group for clan {clan_id}..."
         team_accounts = [
             {
                 "uid": str(a["uid"]), "password": str(a["password"]),
@@ -1566,7 +1602,7 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
             } for a in accounts
         ]
         gid = save_team_file(clan_id, region, team_accounts, guild_name=guild_name)
-        _prog(f"[SQUAD SAVED] Created Group {gid} ({len(accounts)} bots)")
+        _prog(f"[TEAM SAVED] Created Group {gid} ({len(accounts)} bots)")
         for a in accounts:
             uid_s = str(a["uid"]); tok_val = a.get("jwt_token") or a.get("token")
             if not tok_val: continue
@@ -1595,9 +1631,12 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
                 "release_version": "OB55", "client_version": "1.132.21",
                 "aes_ak": ak_val, "iv_i": iv_val, "server_time": st_val,
             }
+            _existing_c = br_engine.cache_get(uid_s) or cache_get(uid_s)
+            if not entry.get("access_token") and isinstance(_existing_c, dict) and _existing_c.get("access_token"):
+                entry["access_token"] = _existing_c["access_token"]
             if entry.get("access_token"):
                 cache_set(uid_s, entry); br_engine.cache_set(uid_s, entry)
-        _prog(f"[LAUNCH] Launching {len(accounts)} BR Glory bot workers...")
+        _prog(f"[LAUNCH] Launching {len(accounts)} BR Glory bot workers into lobby...")
         for i, a in enumerate(accounts):
             uid_s = str(a["uid"]); acc_id_s = str(a.get("account_id") or uid_s)
             bot_state.register_account(
@@ -1607,7 +1646,7 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
                 auth_uid=uid_s, group_id=gid, clan_id=str(clan_id),
             )
             bot_state.update_status(acc_id_s, "CONNECTING", 0)
-            task = asyncio.create_task(account_loop_guest(
+            task = asyncio.create_task(br_engine.account_loop_guest(
                 uid_s, a["password"], region_override=region, clan_override=clan_id, group_id=gid
             ))
             bot_state.account_workers[uid_s] = task
@@ -1633,33 +1672,33 @@ def _is_authed(request) -> bool:
     return True
 
 
-# ==================== SINGLE-FILE UI ====================
+# ==================== SINGLE-FILE UI (HTML/CSS/JS inline) ====================
 def _ui_html() -> str:
     return r"""<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>TEAM FX GLORY — BR Rank Master</title>
+<title>TEAM FX GLORY — BR Rank Glory</title>
 <style>
-:root{--bg:#0a0e13;--card:#10161e;--card2:#0b1118;--txt:#e8eef5;--muted:#7c8a99;
---accent:#8b5cf6;--accent2:#6366f1;--ok:#22c55e;--warn:#f59e0b;--err:#ef4444;--bd:#1e2935;--gx:#a855f7}
+:root{--bg:#0a0e13;--card:#10161e;--txt:#e8eef5;--muted:#7c8a99;
+--accent:#8b5cf6;--ok:#22c55e;--warn:#f59e0b;--err:#ef4444;--bd:#1e2935;--gx:#a855f7}
 *{box-sizing:border-box;margin:0;padding:0}
-body{background:var(--bg);color:var(--txt);font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;min-height:100vh}
-a{color:var(--accent);text-decoration:none}
-.top{display:flex;align-items:center;gap:12px;padding:12px 18px;background:linear-gradient(90deg,#0b1118,#0f1520);
-border-bottom:1px solid var(--bd);position:sticky;top:0;z-index:20;box-shadow:0 1px 0 rgba(139,92,246,.2)}
+body{background:var(--bg);color:var(--txt);font:14px/1.45 system-ui,sans-serif;min-height:100vh}
+.top{display:flex;align-items:center;gap:12px;padding:12px 18px;background:#0b1118;
+border-bottom:1px solid var(--bd);position:sticky;top:0;z-index:20}
 .brand{display:flex;align-items:center;gap:10px}
 .brand .logo{width:34px;height:34px;border-radius:9px;background:linear-gradient(135deg,#8b5cf6,#6366f1);
-display:flex;align-items:center;justify-content:center;font-weight:800;font-size:15px;color:#fff;letter-spacing:-.5px;box-shadow:0 2px 8px rgba(139,92,246,.4)}
-.brand h1{font-size:16px;font-weight:700;letter-spacing:.4px;background:linear-gradient(90deg,#c4b5fd,#a5b4fc);-webkit-background-clip:text;background-clip:text;color:transparent}
-.brand .tag{font-size:10px;background:rgba(139,92,246,.15);color:#c4b5fd;padding:2px 7px;border-radius:5px;margin-left:4px;border:1px solid rgba(139,92,246,.25)}
+display:flex;align-items:center;justify-content:center;font-weight:800;font-size:15px;color:#fff}
+.brand h1{font-size:16px;font-weight:700;background:linear-gradient(90deg,#c4b5fd,#a5b4fc);
+-webkit-background-clip:text;background-clip:text;color:transparent}
+.brand .tag{font-size:10px;background:rgba(139,92,246,.15);color:#c4b5fd;padding:2px 7px;
+border-radius:5px;margin-left:4px;border:1px solid rgba(139,92,246,.25)}
 .spacer{flex:1}
 .btn{background:#16202b;color:var(--txt);border:1px solid var(--bd);border-radius:7px;
-padding:7px 12px;font-size:13px;cursor:pointer;transition:.15s;font-weight:500}
-.btn:hover{background:#1e2b39;border-color:#2d4054}
-.btn.pri{background:linear-gradient(135deg,#8b5cf6,#6366f1);border:none;color:#fff;box-shadow:0 2px 8px rgba(139,92,246,.35)}
-.btn.pri:hover{filter:brightness(1.1)}
+padding:7px 12px;font-size:13px;cursor:pointer;font-weight:500}
+.btn:hover{background:#1e2b39}
+.btn.pri{background:linear-gradient(135deg,#8b5cf6,#6366f1);border:none;color:#fff}
 .btn.ok{background:#052e16;border-color:#166534;color:#86efac}
 .btn.warn{background:#451a03;border-color:#9a3412;color:#fdba74}
 .btn.err{background:#3f0a0a;border-color:#7f1d1d;color:#fca5a5}
@@ -1667,14 +1706,14 @@ padding:7px 12px;font-size:13px;cursor:pointer;transition:.15s;font-weight:500}
 .wrap{max-width:1320px;margin:0 auto;padding:16px}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}
 .card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:14px}
-.card h3{font-size:11px;text-transform:uppercase;letter-spacing:.7px;color:var(--muted);margin-bottom:8px;font-weight:600}
-.stat{font-size:26px;font-weight:700;letter-spacing:-.5px}
+.card h3{font-size:11px;text-transform:uppercase;letter-spacing:.7px;color:var(--muted);margin-bottom:8px}
+.stat{font-size:26px;font-weight:700}
 .stat small{font-size:12px;color:var(--muted);font-weight:500}
 .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
-label{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.5px;display:block;margin-bottom:4px}
+label{font-size:11px;color:var(--muted);text-transform:uppercase;display:block;margin-bottom:4px}
 input,select{background:#0a0f15;color:var(--txt);border:1px solid var(--bd);border-radius:7px;
-padding:9px 11px;font-size:13px;min-width:0;outline:none;transition:.15s;font-family:inherit}
-input:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(139,92,246,.15)}
+padding:9px 11px;font-size:13px;outline:none;font-family:inherit}
+input:focus,select:focus{border-color:var(--accent)}
 .pill{display:inline-block;padding:2px 8px;border-radius:99px;font-size:11px;font-weight:600}
 .pill.on{background:#052e16;color:#86efac}
 .pill.mt{background:#1e3a8a;color:#93c5fd}
@@ -1684,42 +1723,41 @@ input:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(13
 .pill.stop{background:#374151;color:#9ca3af}
 .bar{height:6px;background:#0a0f15;border-radius:4px;overflow:hidden;margin:8px 0}
 .bar>i{display:block;height:100%;background:linear-gradient(90deg,#8b5cf6,#22c55e);transition:.3s}
-.center{text-align:center}
 .foot{margin:24px 0 8px;text-align:center;color:var(--muted);font-size:11px}
-#login{position:fixed;inset:0;background:radial-gradient(ellipse at top,#1a1230,#0a0e13 60%);display:flex;align-items:center;justify-content:center;z-index:99}
-#login .box{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:30px 26px;width:360px;max-width:92vw;box-shadow:0 20px 60px rgba(139,92,246,.15)}
+#login{position:fixed;inset:0;background:radial-gradient(ellipse at top,#1a1230,#0a0e13 60%);
+display:flex;align-items:center;justify-content:center;z-index:99}
+#login .box{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:30px 26px;
+width:360px;max-width:92vw}
 #login .lg{width:56px;height:56px;border-radius:14px;background:linear-gradient(135deg,#8b5cf6,#6366f1);
-display:flex;align-items:center;justify-content:center;font-weight:800;font-size:20px;color:#fff;margin:0 auto 14px;box-shadow:0 6px 20px rgba(139,92,246,.4)}
-#login h2{font-size:18px;margin-bottom:4px;text-align:center;background:linear-gradient(90deg,#c4b5fd,#a5b4fc);-webkit-background-clip:text;background-clip:text;color:transparent}
+display:flex;align-items:center;justify-content:center;font-weight:800;font-size:20px;color:#fff;margin:0 auto 14px}
+#login h2{font-size:18px;margin-bottom:4px;text-align:center;color:#c4b5fd}
 #login p{color:var(--muted);font-size:12px;margin-bottom:16px;text-align:center}
-#login input{width:100%;margin-bottom:10px;padding:10px 12px}
+#login input{width:100%;margin-bottom:10px}
 #login .btn{width:100%;padding:10px}
 .err-msg{color:var(--err);font-size:12px;min-height:16px;margin-bottom:8px;text-align:center}
 .hide{display:none!important}
 .badge{font-size:11px;color:var(--muted)}
-
-/* Team card */
-.team-card{background:var(--card);border:1px solid var(--bd);border-radius:12px;margin-bottom:14px;overflow:hidden;transition:.2s}
-.team-card:hover{border-color:#2d4054}
-.team-head{display:flex;align-items:center;gap:12px;padding:14px 16px;background:linear-gradient(90deg,#0d1420,#101a26);border-bottom:1px solid var(--bd);flex-wrap:wrap}
-.team-head .gid{font-size:11px;color:var(--muted);font-family:ui-monospace,monospace}
-.team-head .gname{font-size:15px;font-weight:700;color:#e8eef5}
+.team-card{background:var(--card);border:1px solid var(--bd);border-radius:12px;margin-bottom:14px;overflow:hidden}
+.team-head{display:flex;align-items:center;gap:12px;padding:14px 16px;background:#0d1420;
+border-bottom:1px solid var(--bd);flex-wrap:wrap}
+.team-head .gname{font-size:15px;font-weight:700}
 .team-head .gname .gx{color:var(--gx)}
-.team-head .gregion{font-size:11px;background:rgba(139,92,246,.12);color:#c4b5fd;padding:2px 8px;border-radius:5px;border:1px solid rgba(139,92,246,.2)}
-.team-head .gidtag{font-size:11px;background:#0a0f15;color:#94a3b8;padding:2px 8px;border-radius:5px;font-family:ui-monospace,monospace;border:1px solid var(--bd)}
-.team-stats{display:flex;gap:16px;flex-wrap:wrap;padding:10px 16px;background:#0b1118;border-bottom:1px solid var(--bd);font-size:12px}
+.team-head .gid{font-size:11px;color:var(--muted);font-family:monospace}
+.team-head .gregion{font-size:11px;background:rgba(139,92,246,.12);color:#c4b5fd;padding:2px 8px;border-radius:5px}
+.team-stats{display:flex;gap:16px;flex-wrap:wrap;padding:10px 16px;background:#0b1118;
+border-bottom:1px solid var(--bd)}
 .team-stats .s{display:flex;flex-direction:column;gap:2px}
-.team-stats .s .k{color:var(--muted);font-size:10px;text-transform:uppercase;letter-spacing:.5px}
-.team-stats .s .v{font-weight:700;font-size:15px;color:#e8eef5}
+.team-stats .s .k{color:var(--muted);font-size:10px;text-transform:uppercase}
+.team-stats .s .v{font-weight:700;font-size:15px}
 .team-stats .s .v.gx{color:var(--gx)}
 .team-actions{display:flex;gap:6px;flex-wrap:wrap;margin-left:auto}
 .team-console{padding:10px 16px}
 .team-console .lbl{display:flex;align-items:center;gap:8px;margin-bottom:6px}
-.team-console .lbl b{font-size:11px;text-transform:uppercase;letter-spacing:.6px;color:var(--muted)}
-.team-console .live-dot{width:7px;height:7px;border-radius:50%;background:var(--ok);animation:pulse 1.6s infinite}
+.team-console .lbl b{font-size:11px;text-transform:uppercase;color:var(--muted)}
+.live-dot{width:7px;height:7px;border-radius:50%;background:var(--ok);animation:pulse 1.6s infinite}
 @keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
 .log-box{background:#05080c;border:1px solid #142030;border-radius:8px;padding:8px 10px;
-height:150px;overflow-y:auto;font:11.5px/1.5 ui-monospace,Menlo,Consolas,monospace;color:#8fa3b8}
+height:150px;overflow-y:auto;font:11.5px/1.5 ui-monospace,monospace;color:#8fa3b8}
 .log-box .ok{color:#86efac}
 .log-box .err{color:#fca5a5}
 .log-box .warn{color:#fdba74}
@@ -1727,13 +1765,15 @@ height:150px;overflow-y:auto;font:11.5px/1.5 ui-monospace,Menlo,Consolas,monospa
 .bots-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;padding:0 16px 12px}
 .bot-mini{background:#0b1118;border:1px solid var(--bd);border-radius:8px;padding:8px 10px;font-size:11.5px}
 .bot-mini .bn{font-weight:600;color:#cbd5e1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bot-mini .bu{color:var(--muted);font-size:10px;font-family:ui-monospace,monospace}
+.bot-mini .bu{color:var(--muted);font-size:10px;font-family:monospace}
 .bot-mini .bs{margin-top:4px}
 .empty{text-align:center;padding:30px;color:var(--muted)}
 .tabs{display:flex;gap:6px;margin:6px 0 14px}
-.tabs .t{padding:7px 14px;border-radius:7px;background:#101820;border:1px solid var(--bd);cursor:pointer;font-size:13px;font-weight:500}
-.tabs .t.active{background:linear-gradient(135deg,#8b5cf6,#6366f1);border:none;color:#fff;box-shadow:0 2px 8px rgba(139,92,246,.3)}
-@media(max-width:640px){.stat{font-size:22px}.wrap{padding:12px}.top{padding:10px 12px}.team-actions{margin-left:0;width:100%;margin-top:6px}}
+.tabs .t{padding:7px 14px;border-radius:7px;background:#101820;border:1px solid var(--bd);
+cursor:pointer;font-size:13px}
+.tabs .t.active{background:linear-gradient(135deg,#8b5cf6,#6366f1);border:none;color:#fff}
+@media(max-width:640px){.stat{font-size:22px}.wrap{padding:12px}.top{padding:10px 12px}
+.team-actions{margin-left:0;width:100%;margin-top:6px}}
 </style>
 </head>
 <body>
@@ -1743,7 +1783,7 @@ height:150px;overflow-y:auto;font:11.5px/1.5 ui-monospace,Menlo,Consolas,monospa
     <div class="lg">FX</div>
     <h2>TEAM FX GLORY</h2>
     <p>Enter access password to continue</p>
-    <input id="pw" type="password" placeholder="Access password" autocomplete="current-password"/>
+    <input id="pw" type="password" placeholder="Access password"/>
     <div class="err-msg" id="lerr"></div>
     <button class="btn pri" id="lbtn">Unlock Panel</button>
     <div class="foot">FX ACCESS · TEAM FX GLORY © <span id="yr1"></span></div>
@@ -1836,9 +1876,7 @@ const $=s=>document.querySelector(s);
 const yr=new Date().getFullYear(); $('#yr1').textContent=yr; $('#yr2').textContent=yr;
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt=n=>Number(n||0).toLocaleString();
-const fmtTime=t=>{if(!t)return'';const d=new Date(t*1000);return d.toLocaleTimeString([],{hour12:false});};
 
-// ---------- Auth ----------
 async function checkAuth(){
   try{const r=await fetch('/api/me');const j=await r.json();
     if(j.ok){$('#login').style.display='none';$('#panel').style.display='';init();}
@@ -1846,31 +1884,33 @@ async function checkAuth(){
   }catch(e){$('#login').style.display='flex';}
 }
 $('#lbtn').onclick=async()=>{
-  const pw=$('#pw').value.trim(); if(!pw){$('#lerr').textContent='Enter password';return;}
-  const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:pw})});
+  const pw=$('#pw').value.trim();
+  if(!pw){$('#lerr').textContent='Enter password';return;}
+  const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({password:pw})});
   const j=await r.json();
-  if(j.ok){$('#lerr').textContent='';$('#login').style.display='none';$('#panel').style.display='';init();}
+  if(j.ok){$('#lerr').textContent='';$('#login').style.display='none';
+    $('#panel').style.display='';init();}
   else{$('#lerr').textContent=j.error||'Wrong password';}
 };
 $('#pw').addEventListener('keydown',e=>{if(e.key==='Enter')$('#lbtn').click();});
 $('#logout').onclick=async()=>{await fetch('/api/logout',{method:'POST'});location.reload();};
 
-// ---------- Tabs ----------
 document.querySelectorAll('.tabs .t').forEach(t=>t.onclick=()=>{
-  document.querySelectorAll('.tabs .t').forEach(x=>x.classList.remove('active')); t.classList.add('active');
+  document.querySelectorAll('.tabs .t').forEach(x=>x.classList.remove('active'));
+  t.classList.add('active');
   ['teams','logs'].forEach(k=>$('#tab-'+k).classList.add('hide'));
   $('#tab-'+t.dataset.tab).classList.remove('hide');
   if(t.dataset.tab==='teams')loadTeams();
 });
 
-// ---------- Stats ----------
 let statsTimer=null, teamsTimer=null;
 async function loadStats(){
   try{
     const r=await fetch('/api/stats'); const j=await r.json();
     $('#s_online').innerHTML=fmt(j.total_online)+' <small>/ '+fmt(j.total_accounts)+'</small>';
     $('#s_matches').textContent=fmt(j.total_active_matches);
-    $('#s_total').textContent=fmt(j.total_matches||j.total_matches_started||0);
+    $('#s_total').textContent=fmt(j.total_matches||0);
     $('#s_glory').textContent=fmt(j.total_glory||0);
     $('#s_eph').textContent=fmt(j.exp_per_hour||0);
     $('#s_mph').textContent=fmt(j.matches_per_hour||0);
@@ -1882,7 +1922,8 @@ async function loadStats(){
     if(Array.isArray(j.logs)){
       const html=j.logs.slice(-150).map(l=>{
         const cls=(l.level||'').toLowerCase();
-        const c=cls==='error'?'err':(cls==='warning'||cls==='warn'?'warn':(cls==='success'||cls==='ok'?'ok':''));
+        const c=cls==='error'?'err':(cls==='warning'||cls==='warn'?'warn':
+          (cls==='success'||cls==='ok'?'ok':''));
         return `<div class="${c}"><span class="ts">${esc(l.time)}</span>${esc(l.message)}</div>`;
       }).join('');
       const L=$('#liveLog'); const atBottom=L.scrollHeight-L.scrollTop-L.clientHeight<40;
@@ -1891,7 +1932,6 @@ async function loadStats(){
   }catch(e){}
 }
 
-// ---------- Teams (per-group console) ----------
 async function loadTeams(){
   try{
     const r=await fetch('/api/teams'); const j=await r.json();
@@ -1902,18 +1942,19 @@ async function loadTeams(){
     }
     $('#squadCount').textContent=j.teams.length;
     C.innerHTML=j.teams.map(t=>renderTeamCard(t)).join('');
-    // bind buttons
     C.querySelectorAll('button[data-act]').forEach(btn=>{
       btn.onclick=async()=>{
         const act=btn.dataset.act, g=btn.dataset.g; btn.disabled=true;
         try{
           if(act==='delete'){
             if(!confirm('Delete squad "'+g+'" and stop all its bots?'))return;
-            await fetch('/api/team_delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({group_id:g})});
+            await fetch('/api/team_delete',{method:'POST',headers:{'Content-Type':'application/json'},
+              body:JSON.stringify({group_id:g})});
           }else{
-            await fetch('/api/team_action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({group_id:g,action:act})});
+            await fetch('/api/team_action',{method:'POST',headers:{'Content-Type':'application/json'},
+              body:JSON.stringify({group_id:g,action:act})});
           }
-          setTimeout(loadTeams,400);
+          setTimeout(loadTeams,500);
         }finally{btn.disabled=false;}
       };
     });
@@ -1925,10 +1966,13 @@ function renderTeamCard(t){
   const gname=esc(t.guild_name||t.clan_name||('Guild '+(t.clan_id||'')));
   const gclan=esc(t.clan_id||'');
   const paused=t.bots_live&&t.bots_live.length&&t.bots_live.every(x=>x.is_paused);
-  const stopped=t.bots_live&&t.bots_live.length&&t.bots_live.every(x=>String(x.status||'').toUpperCase()==='STOPPED');
+  const stopped=t.bots_live&&t.bots_live.length&&t.bots_live.every(x=>
+    String(x.status||'').toUpperCase()==='STOPPED');
   const bots=(t.bots_live||[]).map(b=>{
     const st=String(b.status||'OFFLINE').toUpperCase();
-    const cls=st.includes('PAUSED')?'pz':st.includes('STOPPED')?'stop':st.includes('MATCH')?'mt':st.includes('ONLINE')?'on':st.includes('CONNECT')?'cx':'of';
+    const cls=st.includes('PAUSED')?'pz':st.includes('STOPPED')?'stop':
+      st.includes('MATCH')?'mt':st.includes('ONLINE')?'on':
+      st.includes('CONNECT')?'cx':'of';
     return `<div class="bot-mini">
       <div class="bn">${esc(b.nickname||'-')}</div>
       <div class="bu">UID ${esc(b.uid||'-')}</div>
@@ -1937,7 +1981,8 @@ function renderTeamCard(t){
   }).join('');
   const logs=(t.logs||[]).slice(-40).map(l=>{
     const cls=(l.level||'').toLowerCase();
-    const c=cls==='error'?'err':(cls==='warning'||cls==='warn'?'warn':(cls==='success'||cls==='ok'?'ok':''));
+    const c=cls==='error'?'err':(cls==='warning'||cls==='warn'?'warn':
+      (cls==='success'||cls==='ok'?'ok':''));
     return `<div class="${c}"><span class="ts">${esc(l.time)}</span>${esc(l.message)}</div>`;
   }).join('');
   const ci=t.clan_info||{};
@@ -1949,8 +1994,10 @@ function renderTeamCard(t){
       </div>
       <span class="gregion">${esc(t.region||'BD')}</span>
       <div class="team-actions">
-        <button class="btn ${paused?'ok':'warn'}" data-act="toggle_pause" data-g="${gid}">${paused?'Resume':'Pause'}</button>
-        <button class="btn ${stopped?'ok':''}" data-act="stop" data-g="${gid}" ${stopped?'disabled':''}>Stop</button>
+        <button class="btn ${paused?'ok':'warn'}" data-act="toggle_pause" data-g="${gid}">
+          ${paused?'Resume':'Pause'}</button>
+        <button class="btn ${stopped?'ok':''}" data-act="stop" data-g="${gid}"
+          ${stopped?'disabled':''}>Stop</button>
         <button class="btn" data-act="restart" data-g="${gid}">Restart</button>
         <button class="btn err" data-act="delete" data-g="${gid}">Delete</button>
       </div>
@@ -1971,7 +2018,6 @@ function renderTeamCard(t){
   </div>`;
 }
 
-// ---------- Create ----------
 $('#createBtn').onclick=async()=>{
   const clan=$('#clan_id').value.trim();
   const gname=$('#guild_name').value.trim();
@@ -1996,8 +2042,8 @@ function init(){
   if(statsTimer)clearInterval(statsTimer);
   if(teamsTimer)clearInterval(teamsTimer);
   loadStats(); loadTeams();
-  statsTimer=setInterval(loadStats, 3000);
-  teamsTimer=setInterval(()=>{if(!$('#tab-teams').classList.contains('hide'))loadTeams();}, 5000);
+  statsTimer=setInterval(loadStats, 2500);
+  teamsTimer=setInterval(()=>{if(!$('#tab-teams').classList.contains('hide'))loadTeams();}, 4000);
 }
 checkAuth();
 </script>
@@ -2011,7 +2057,7 @@ async def serve_index(request):
 
 
 async def api_ping(request):
-    return aiohttp.web.json_response({"pong": True, "app": "TEAM FX GLORY", "version": "BR-1.0"})
+    return aiohttp.web.json_response({"pong": True, "app": "TEAM FX GLORY"})
 
 
 async def api_login(request):
@@ -2020,7 +2066,7 @@ async def api_login(request):
     if pw != WEB_ACCESS_PASSWORD:
         return aiohttp.web.json_response({"ok": False, "error": "Wrong password"})
     tok = secrets.token_urlsafe(24)
-    _sessions[tok] = {"created": time.time(), "is_admin": True}
+    _sessions[tok] = {"created": time.time()}
     resp = aiohttp.web.json_response({"ok": True})
     resp.set_cookie(WEB_SESSION_TOKEN, tok, max_age=SESSION_TTL, httponly=True, samesite="Lax")
     return resp
@@ -2036,45 +2082,13 @@ async def api_logout(request):
 
 async def api_me(request):
     if not _is_authed(request):
-        return aiohttp.web.json_response({"ok": False, "error": "Not authenticated"})
-    return aiohttp.web.json_response({"ok": True, "is_admin": True})
-
-
-def _resolve_weekly_baseline(ch: dict, cur_t: int, cur_w: int) -> int:
-    if ch.get("weekly_baseline_locked"):
-        init_w = int(ch.get("initial_weekly_glory") or 0)
-        if init_w > 0: return init_w
-    init_w = ch.get("initial_weekly_glory")
-    if init_w is not None and int(init_w or 0) > 0: return int(init_w)
-    init_t = int(ch.get("initial_total_glory") or 0)
-    if cur_w <= 0: return 0
-    if cur_t > 0 and cur_t == cur_w and 0 < init_t <= cur_w: return init_t
-    if init_t > 0 and cur_t >= init_t:
-        derived = cur_w - (cur_t - init_t)
-        if derived > 0: return derived
-    nz = [int(p.get("weekly_glory") or 0) for p in (ch.get("history") or []) if int(p.get("weekly_glory") or 0) > 0]
-    if nz and nz[0] < cur_w: return nz[0]
-    return 0
-
-
-# Stub for optional clan info cache
-_clan_info_cache: Dict[str, Any] = {}
-
-
-def _load_clan_history() -> dict:
-    if not os.path.exists(CLAN_HISTORY_FILE): return {}
-    try:
-        with open(CLAN_HISTORY_FILE, "r", encoding="utf-8") as f: return json.load(f)
-    except Exception: return {}
-
-
-async def fetch_clan_info_live(cid: str, region: str = "BD"):
-    return None
+        return aiohttp.web.json_response({"ok": False})
+    return aiohttp.web.json_response({"ok": True})
 
 
 async def api_stats(request):
     if not _is_authed(request):
-        return aiohttp.web.json_response({"ok": False, "error": "Not authenticated"})
+        return aiohttp.web.json_response({"ok": False})
     accs = list(bot_state.accounts.values())
     online = sum(
         1 for a in accs
@@ -2084,23 +2098,6 @@ async def api_stats(request):
     active_matches = sum(int(a.get("active_matches", 0) or 0) for a in accs)
     uptime = max(1, int(time.time() - bot_state.start_time))
     uptime_h = max(0.016, uptime / 3600.0)
-    clan_hist = _load_clan_history()
-    teams_raw = load_all_team_files()
-    clan_summaries = {}
-    for cid in {str(t.get("clan_id") or "") for t in teams_raw if t.get("clan_id")}:
-        ch = clan_hist.get(cid, {})
-        latest = dict(_clan_info_cache.get(cid, {}).get("data") or ch.get("last_info") or {})
-        if not latest:
-            latest = {
-                "clan_id": cid, "clan_name": f"Guild {cid}", "level": 1,
-                "member_count": 0, "capacity": 55, "captain_uid": 0, "slogan": "",
-                "total_glory": 0, "weekly_glory": 0, "initial_total_glory": 0,
-                "initial_weekly_glory": 0, "weekly_baseline_locked": False,
-                "total_gained": 0, "weekly_gained": 0, "history": [], "sync_ok": False, "updated_at": 0,
-            }
-        clan_summaries[cid] = latest
-    real_weekly_glory = sum(int(c.get("weekly_glory", 0) or 0) for c in clan_summaries.values())
-    real_weekly_gained = sum(int(c.get("weekly_gained", 0) or 0) for c in clan_summaries.values())
     data = {
         "accounts": accs, "logs": bot_state.logs[-150:],
         "total_accounts": len(accs), "total_online": online,
@@ -2108,17 +2105,13 @@ async def api_stats(request):
         "total_matches_started": bot_state.matches_started,
         "total_active_matches": active_matches,
         "total_gained_exp": bot_state.total_exp_gained,
-        "total_glory": real_weekly_glory,
-        "real_weekly_glory": real_weekly_glory,
-        "real_weekly_gained": real_weekly_gained,
+        "total_glory": _load_glory(),
         "uptime": uptime,
         "exp_per_hour": int(bot_state.total_exp_gained / uptime_h),
         "matches_per_hour": int(bot_state.matches_started / uptime_h),
         "creating": bot_state.creating, "create_meta": bot_state.create_meta,
         "create_progress": bot_state.create_progress[-30:],
         "team_size": sum(len(ts["peers"]) for ts in _team_states.values()),
-        "max_concurrent_matches": br_engine.MAX_CONCURRENT_MATCHES,
-        "clans": clan_summaries,
     }
     return aiohttp.web.Response(text=json.dumps(data, default=str, ensure_ascii=False),
                                 content_type="application/json", charset="utf-8")
@@ -2133,6 +2126,7 @@ async def api_progress(request):
 
 
 async def api_logs_clear(request):
+    if not _is_authed(request): return aiohttp.web.json_response({"ok": False})
     bot_state.logs = []
     bot_state.group_logs = {}
     return aiohttp.web.json_response({"ok": True})
@@ -2143,39 +2137,37 @@ async def api_create_team(request):
     try:
         body = await request.json()
         region = str(body.get("region", "BD")).upper()
-        clan_id = str(body.get("clan_id", "")).strip() or "3101807266"
+        clan_id = str(body.get("clan_id", "")).strip()
         guild_name = str(body.get("guild_name", "")).strip() or f"Guild {clan_id}"
         count = int(body.get("count", 4))
+        if not clan_id:
+            return aiohttp.web.json_response({"ok": False, "error": "Clan ID required"})
         if bot_state.creating:
             return aiohttp.web.json_response({"ok": False, "error": "Creation already in progress"})
         count = max(1, min(4, count))
         asyncio.create_task(create_four_accounts(region, clan_id, count, "FX", guild_name=guild_name))
-        return aiohttp.web.json_response({"ok": True, "msg": f"Creating {count} TEAM FX bots for {region}..."})
+        return aiohttp.web.json_response({"ok": True})
     except Exception as e:
         return aiohttp.web.json_response({"ok": False, "error": str(e)})
 
 
 async def api_account_pause_all(request):
-    if not _is_authed(request): return aiohttp.web.json_response({"ok": False, "error": "Not authenticated"})
-    try:
-        accs = list(bot_state.accounts.keys())
-        all_paused = all(bot_state.is_paused(u) for u in accs) if accs else False
-        new_state = not all_paused
-        for u in accs: bot_state.toggle_pause(u, new_state)
-        return aiohttp.web.json_response({"status": "ok", "all_paused": new_state})
-    except Exception as e:
-        return aiohttp.web.json_response({"status": "error", "error": str(e)})
+    if not _is_authed(request): return aiohttp.web.json_response({"ok": False})
+    accs = list(bot_state.accounts.keys())
+    all_paused = all(bot_state.is_paused(u) for u in accs) if accs else False
+    new_state = not all_paused
+    for u in accs: bot_state.toggle_pause(u, new_state)
+    return aiohttp.web.json_response({"status": "ok", "all_paused": new_state})
 
 
 async def api_teams(request):
-    if not _is_authed(request): return aiohttp.web.json_response({"ok": False, "error": "Not authenticated"})
+    if not _is_authed(request): return aiohttp.web.json_response({"ok": False})
     teams = load_all_team_files()
     enriched = []
     for t in teams:
         t_copy = dict(t)
         cid = str(t.get("clan_id") or ""); reg = str(t.get("region") or "BD").upper()
         gid = str(t.get("group_id") or cid or "default")
-        c_data = dict((_clan_info_cache.get(cid, {}) or {}).get("data") or {})
         bots_live = []; active_list = []; played_list = []; alive = 0
         for a in t.get("accounts", []):
             auid = str(a.get("uid", "")); aid = str(a.get("account_id", "") or auid)
@@ -2198,16 +2190,11 @@ async def api_teams(request):
             })
         active_matches = max(active_list) if active_list else 0
         matches_played = max(played_list) if played_list else 0
-        cur_t = int(c_data.get("total_glory", 0) or 0); cur_w = int(c_data.get("weekly_glory", 0) or 0)
         c_summary = {
             "clan_id": cid,
-            "clan_name": c_data.get("clan_name") or t.get("guild_name") or f"Guild {cid}",
-            "level": int(c_data.get("level", 1) or 1),
-            "member_count": int(c_data.get("member_count", 0) or 0),
-            "capacity": int(c_data.get("capacity", 55) or 55),
-            "region": str(c_data.get("region") or reg),
-            "total_glory": cur_t, "weekly_glory": cur_w,
-            "total_gained": 0, "weekly_gained": 0,
+            "clan_name": t.get("guild_name") or f"Guild {cid}",
+            "weekly_glory": int(_load_glory() / max(1, len(teams))),
+            "weekly_gained": 0,
         }
         t_copy["group_id"] = gid
         t_copy["clan_name"] = c_summary["clan_name"]
@@ -2217,31 +2204,22 @@ async def api_teams(request):
         t_copy["alive_bots"] = alive
         t_copy["active_matches"] = active_matches
         t_copy["matches_played"] = matches_played
-        # per-group logs
         t_copy["logs"] = bot_state.group_logs.get(gid, [])[-60:]
         enriched.append(t_copy)
-    return aiohttp.web.json_response({"ok": True, "teams": enriched, "max_concurrent_matches": br_engine.MAX_CONCURRENT_MATCHES})
+    return aiohttp.web.json_response({"ok": True, "teams": enriched})
 
 
 async def api_team_delete(request):
-    if not _is_authed(request): return aiohttp.web.json_response({"ok": False, "error": "Not authenticated"})
+    if not _is_authed(request): return aiohttp.web.json_response({"ok": False})
     body = await request.json()
-    group_id = str(body.get("group_id") or "").strip(); clan_id = str(body.get("clan_id") or "").strip()
-    if not group_id and not clan_id:
-        return aiohttp.web.json_response({"ok": False, "error": "group_id or clan_id required"})
+    group_id = str(body.get("group_id") or "").strip()
+    if not group_id:
+        return aiohttp.web.json_response({"ok": False, "error": "group_id required"})
     paths = []
     if os.path.exists(TEAMS_DIR):
         for fname in os.listdir(TEAMS_DIR):
-            if fname.startswith("group_") and fname.endswith(".json"):
-                fp = os.path.join(TEAMS_DIR, fname)
-                try:
-                    with open(fp, "r", encoding="utf-8") as f: d = json.load(f)
-                    tgid = str(d.get("group_id") or d.get("clan_id") or "")
-                    tcid = str(d.get("clan_id") or "")
-                    if group_id:
-                        if tgid == group_id or fname == f"group_{group_id}.json": paths.append(fp)
-                    elif clan_id and tcid == clan_id: paths.append(fp)
-                except Exception: pass
+            if fname == f"group_{group_id}.json":
+                paths.append(os.path.join(TEAMS_DIR, fname))
     for path in paths:
         if os.path.exists(path):
             try:
@@ -2254,7 +2232,7 @@ async def api_team_delete(request):
                     except Exception: pass
                 for a in d.get("accounts", []):
                     u = str(a.get("uid", "")); aid = str(a.get("account_id", ""))
-                    for k in {u, aid, bot_state.auth_to_game_id.get(u), bot_state.game_to_auth_id.get(aid)}:
+                    for k in {u, aid}:
                         if not k: continue
                         try: br_engine.cancel_matches_for_uid(k)
                         except Exception: pass
@@ -2265,7 +2243,7 @@ async def api_team_delete(request):
                         bot_state.accounts.pop(k, None)
                 os.remove(path)
             except Exception: pass
-    return aiohttp.web.json_response({"ok": True, "deleted": len(paths)})
+    return aiohttp.web.json_response({"ok": True})
 
 
 def _restart_team_accounts(t: dict) -> int:
@@ -2283,7 +2261,8 @@ def _restart_team_accounts(t: dict) -> int:
                 except Exception: pass
                 bot_state.account_workers.pop(k, None)
         if u and pwd:
-            task = asyncio.create_task(account_loop_guest(u, pwd, region_override=reg, clan_override=clan, group_id=gid))
+            task = asyncio.create_task(br_engine.account_loop_guest(
+                u, pwd, region_override=reg, clan_override=clan, group_id=gid))
             bot_state.account_workers[u] = task
             bot_state.update_status(resolved, "CONNECTING", 0); affected += 1
     bot_state.log(f"[SQUAD] Restarted squad ({affected} bots)", "info", gid)
@@ -2291,13 +2270,12 @@ def _restart_team_accounts(t: dict) -> int:
 
 
 def _stop_team_accounts(t: dict) -> int:
-    """Stop all workers for a team without deleting files (can be restarted later)."""
-    reg = str(t.get("region") or "BD").upper(); clan = str(t.get("clan_id") or "")
-    gid = str(t.get("group_id") or clan or "default"); affected = 0
+    gid = str(t.get("group_id") or t.get("clan_id") or "default")
+    affected = 0
     for a in t.get("accounts", []):
-        u = str(a.get("uid") or ""); aid = str(a.get("account_id") or "")
-        resolved = bot_state._resolve_uid(u or aid)
-        for k in {u, aid, resolved, bot_state.game_to_auth_id.get(resolved)}:
+        u = str(a.get("uid") or "")
+        if not u: continue
+        for k in {u, str(a.get("account_id") or "")}:
             if not k: continue
             try: br_engine.cancel_matches_for_uid(k)
             except Exception: pass
@@ -2306,37 +2284,33 @@ def _stop_team_accounts(t: dict) -> int:
                 except Exception: pass
                 bot_state.account_workers.pop(k, None)
             bot_state.close_writers_for_account(k)
-        bot_state.update_status(resolved, "STOPPED", 0)
+        bot_state.update_status(u, "STOPPED", 0)
         affected += 1
     bot_state.log(f"[SQUAD] Stopped squad ({affected} bots)", "warning", gid)
     return affected
 
 
 async def api_team_action(request):
-    if not _is_authed(request): return aiohttp.web.json_response({"ok": False, "error": "Not authenticated"})
+    if not _is_authed(request): return aiohttp.web.json_response({"ok": False})
     try:
         body = await request.json()
-        group_id = str(body.get("group_id") or "").strip(); clan_id = str(body.get("clan_id") or "").strip()
+        group_id = str(body.get("group_id") or "").strip()
         action = str(body.get("action") or "").strip().lower()
         if action not in ("pause", "resume", "toggle_pause", "restart", "stop"):
             return aiohttp.web.json_response({"ok": False, "error": "Invalid action"})
-        target_teams = []
-        for t in load_all_team_files():
-            tgid = str(t.get("group_id") or t.get("clan_id") or ""); tcid = str(t.get("clan_id") or "")
-            if group_id and tgid == group_id: target_teams.append(t)
-            elif not group_id and clan_id and tcid == clan_id: target_teams.append(t)
-        if not target_teams:
+        target = [t for t in load_all_team_files() if str(t.get("group_id") or "") == group_id]
+        if not target:
             return aiohttp.web.json_response({"ok": False, "error": "Squad not found"})
         affected = 0
-        for t in target_teams:
+        for t in target:
             accs = t.get("accounts", [])
             if action in ("pause", "resume", "toggle_pause"):
                 if action == "toggle_pause":
-                    all_paused = all(bot_state.is_paused(str(a.get("uid") or a.get("account_id") or "")) for a in accs) if accs else False
+                    all_paused = all(bot_state.is_paused(str(a.get("uid") or "")) for a in accs) if accs else False
                     new_state = not all_paused
                 else: new_state = (action == "pause")
                 for a in accs:
-                    u = str(a.get("uid") or a.get("account_id") or "")
+                    u = str(a.get("uid") or "")
                     if u: bot_state.toggle_pause(u, new_state); affected += 1
             elif action == "restart": affected += _restart_team_accounts(t)
             elif action == "stop": affected += _stop_team_accounts(t)
@@ -2368,22 +2342,16 @@ async def main_async():
     site = aiohttp.web.TCPSite(runner, WEB_HOST, WEB_PORT)
     await site.start()
 
-    print_success(f"TEAM FX GLORY — Single File UI live at http://{WEB_HOST}:{WEB_PORT}")
-    print_info(f"Access Password: {WEB_ACCESS_PASSWORD}")
-    print_info(f"Port: {WEB_PORT} (Railway ready — PORT env overrides)")
+    print_success(f"TEAM FX GLORY live at http://{WEB_HOST}:{WEB_PORT}")
+    print_info(f"Password: {WEB_ACCESS_PASSWORD} | Port: {WEB_PORT} (Railway ready — PORT env overrides)")
     print_info("No templates/ folder needed. UI 100% inline.")
 
     try:
-        while True:
-            await asyncio.sleep(3600)
-    except (KeyboardInterrupt, asyncio.CancelledError):
-        pass
-    finally:
-        await runner.cleanup()
+        while True: await asyncio.sleep(3600)
+    except (KeyboardInterrupt, asyncio.CancelledError): pass
+    finally: await runner.cleanup()
 
 
 if __name__ == "__main__":
-    try:
-        asyncio.run(main_async())
-    except KeyboardInterrupt:
-        print_warning("Shutting down...")
+    try: asyncio.run(main_async())
+    except KeyboardInterrupt: print_warning("Shutting down...")
